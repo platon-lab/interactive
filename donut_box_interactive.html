@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Коробка пончиков — интерактив</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #f3efe8; overflow: hidden; font-family: system-ui, sans-serif; }
+  canvas { display: block; touch-action: none; }
+  #hint {
+    position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
+    background: rgba(40, 30, 20, 0.85); color: #fff; padding: 10px 16px;
+    border-radius: 14px; font-size: 15px; line-height: 1.5; text-align: center; pointer-events: none;
+  }
+  #loading { position: fixed; top: 16px; left: 16px; color: #5a3a22; font-size: 14px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="loading">Загрузка…</div>
+<div id="hint">
+  <b>1 клик</b> — открыть / закрыть коробку<br>
+  <b>2 клика</b> — конфетти<br>
+  <b>3 клика</b> — пончики прыгают
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+
+const MODEL_URL = 'donut_box_interactive.glb';
+const CLICK_WINDOW_MS = 350;   // time to wait for more clicks before deciding 1, 2 or 3
+const DRAG_TOLERANCE_PX = 6;   // movement above this counts as a drag, not a click
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#f3efe8');
+
+const camera = new THREE.PerspectiveCamera(35, window.innerWidth / window.innerHeight, 0.01, 100);
+camera.position.set(1.1, 0.9, 1.7);
+
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.target.set(0, 0.08, 0);
+controls.enableDamping = true;
+controls.minDistance = 0.8;
+controls.maxDistance = 4;
+controls.update();
+
+scene.add(new THREE.HemisphereLight(0xffffff, 0xd8cbb8, 1.6));
+const sun = new THREE.DirectionalLight(0xffffff, 1.4);
+sun.position.set(1.5, 2.5, 1.2);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+sun.shadow.camera.left = -1.5; sun.shadow.camera.right = 1.5;
+sun.shadow.camera.top = 1.5; sun.shadow.camera.bottom = -1.5;
+scene.add(sun);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(6, 6),
+  new THREE.ShadowMaterial({ opacity: 0.18 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+let mixer = null;
+const actions = {};
+let isOpen = false;
+let modelRoot = null;
+
+const loader = new GLTFLoader();
+loader.load(MODEL_URL, (gltf) => {
+  modelRoot = gltf.scene;
+  modelRoot.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  scene.add(modelRoot);
+
+  mixer = new THREE.AnimationMixer(modelRoot);
+  for (const clip of gltf.animations) {
+    const action = mixer.clipAction(clip);
+    action.setLoop(THREE.LoopOnce, 1);
+    action.clampWhenFinished = true;
+    actions[clip.name] = action;
+  }
+  document.getElementById('loading').remove();
+}, undefined, (err) => {
+  document.getElementById('loading').textContent =
+    'Не удалось загрузить donut_box_interactive.glb. Откройте страницу через локальный сервер (см. инструкцию).';
+  console.error(err);
+});
+
+function playClip(name, fadeTime = 0.2) {
+  const action = actions[name];
+  if (!action) return;
+  action.reset();
+  action.setEffectiveTimeScale(1);
+  action.setEffectiveWeight(1);
+  action.fadeIn(fadeTime).play();
+}
+
+function toggleLid() {
+  if (!actions.open || !actions.close) return;
+  if (isOpen) {
+    actions.open.fadeOut(0.2);
+    actions.close.reset().fadeIn(0.2).play();
+    isOpen = false;
+  } else {
+    actions.close.fadeOut(0.2);
+    actions.open.reset().fadeIn(0.2).play();
+    isOpen = true;
+  }
+}
+
+// click counting: 1 = lid, 2 = confetti, 3 = hop
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+let downPos = null;
+let clickCount = 0;
+let clickTimer = null;
+
+function registerClick(clientX, clientY) {
+  if (!modelRoot) return;
+  const rect = renderer.domElement.getBoundingClientRect();
+  pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+  pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  if (raycaster.intersectObject(modelRoot, true).length === 0) return;
+
+  clickCount++;
+  clearTimeout(clickTimer);
+  clickTimer = setTimeout(() => {
+    const n = clickCount;
+    clickCount = 0;
+    if (n >= 3) playClip('hop');
+    else if (n === 2) playClip('confetti');
+    else toggleLid();
+  }, CLICK_WINDOW_MS);
+}
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  downPos = { x: e.clientX, y: e.clientY };
+});
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!downPos) return;
+  const moved = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+  downPos = null;
+  if (moved <= DRAG_TOLERANCE_PX) registerClick(e.clientX, e.clientY);
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+const clock = new THREE.Clock();
+function animate() {
+  requestAnimationFrame(animate);
+  if (mixer) mixer.update(clock.getDelta());
+  controls.update();
+  renderer.render(scene, camera);
+}
+animate();
+</script>
+</body>
+</html>
